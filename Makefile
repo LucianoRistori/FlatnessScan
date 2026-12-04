@@ -19,6 +19,14 @@ ROOTLIBS   := $(shell root-config --libs)
 COMMON_DIR = ../common
 INCLUDES   = -I$(COMMON_DIR)
 
+# Version strings from Git (tag + commits since tag + "-dirty" if there are
+# uncommitted changes), for this repository and for ../common. They are
+# printed in the banner/log and stored in the .root output file.
+GIT_VERSION        := $(shell git describe --tags --always --dirty 2>/dev/null || echo unknown)
+COMMON_GIT_VERSION := $(shell git -C $(COMMON_DIR) describe --tags --always --dirty 2>/dev/null || echo unknown)
+VERSION_FLAGS = -DFLATNESSSCAN_GIT_VERSION='"$(GIT_VERSION)"' \
+                -DCOMMON_GIT_VERSION='"$(COMMON_GIT_VERSION)"'
+
 # Sources
 SRCS = flatnessScan.cpp \
        $(COMMON_DIR)/Points.cpp
@@ -49,11 +57,21 @@ $(TARGET): $(OBJS)
 
 # Compile
 %.o: %.cpp
-	$(CXX) $(CXXFLAGS) $(ROOTCFLAGS) $(INCLUDES) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(ROOTCFLAGS) $(INCLUDES) $(VERSION_FLAGS) -c $< -o $@
+
+# version.stamp is rewritten only when the Git version strings change, so
+# flatnessScan.o is recompiled whenever the version changes (e.g. after a
+# commit or tag) even if flatnessScan.cpp itself did not.
+version.stamp: FORCE
+	@echo '$(GIT_VERSION) $(COMMON_GIT_VERSION)' | cmp -s - $@ 2>/dev/null || \
+		echo '$(GIT_VERSION) $(COMMON_GIT_VERSION)' > $@
+
+flatnessScan.o: version.stamp
 
 # Clean
 clean:
-	rm -f $(OBJS) $(TARGET)
+	rm -f $(OBJS) $(TARGET) version.stamp
 	find . -name "*.dSYM" -type d -exec rm -rf {} +
 
-.PHONY: all clean
+.PHONY: all clean FORCE
+FORCE:

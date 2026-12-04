@@ -72,11 +72,19 @@
 //   - GridFinder.h for grid detection
 //
 // Author: Luciano Ristori
-// Version: 1.0
+// Version: taken from Git at build time (see Makefile / README)
 // Date: October 2025
 //------------------------------------------------------------------------------
 
-#define FLATNESSSCAN_VERSION "v1.0"
+// Version strings are injected by the Makefile from `git describe` of this
+// repository and of ../common. Fallbacks apply only when building without
+// the Makefile (e.g. the one-line clang++ command at the top of this file).
+#ifndef FLATNESSSCAN_GIT_VERSION
+#define FLATNESSSCAN_GIT_VERSION "unknown"
+#endif
+#ifndef COMMON_GIT_VERSION
+#define COMMON_GIT_VERSION "unknown"
+#endif
 
 
 // ROOT and standard headers
@@ -115,9 +123,6 @@
 #include "Points.h"
 #include "GridFinder.h"
 
-//------------------------------------------------------------------------------
-// Program version (update when functionality changes)
-const std::string FLATNESS_SCAN_VERSION = "1.5.7 (August 2026)";
 
 
 using std::cout;
@@ -320,7 +325,8 @@ int main(int argc, char *argv[]) {
 	std::streambuf* origCerrBuf = std::cerr.rdbuf(&teeErrBuf);
 
 	cout << "\n====================================\n";
-	cout << " FlatnessScan " << FLATNESSSCAN_VERSION << " — Luciano Ristori\n";
+	cout << " FlatnessScan " << FLATNESSSCAN_GIT_VERSION << " — Luciano Ristori\n";
+	cout << " common:      " << COMMON_GIT_VERSION << "\n";
 	cout << " Built: " << __DATE__ << " " << __TIME__ << endl;
 	cout << "====================================\n";
 	cout << "Log file: " << logname << endl;
@@ -443,7 +449,7 @@ int main(int argc, char *argv[]) {
             if (p.coords[i] > maxs[i]) maxs[i] = p.coords[i];
         }
 
-        cout<<"ranges done" << endl;
+    cout << "ranges done" << endl;
 
     // Precompute the fit residuals (perpendicular distance of each point
     // from the best-fit plane) up front, and their own min/max. The
@@ -529,8 +535,10 @@ int main(int argc, char *argv[]) {
 
     // write code version to histogram file
 
-    TNamed versionTag("FlatnessScanVersion", FLATNESS_SCAN_VERSION.c_str());
+    TNamed versionTag("FlatnessScanVersion", FLATNESSSCAN_GIT_VERSION);
 	versionTag.Write();
+    TNamed commonVersionTag("CommonVersion", COMMON_GIT_VERSION);
+	commonVersionTag.Write();
 
     for (auto h : hists) h->Write();
 

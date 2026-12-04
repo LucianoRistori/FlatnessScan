@@ -82,3 +82,6 @@ PlexiglassTest.key
 PlexiglassTest.key.pdf
 
 flatnessScan
+
+# Build-time Git version stamp (see Makefile)
+version.stamp

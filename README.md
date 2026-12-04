@@ -1,4 +1,4 @@
-# FlatnessScan v2.1.0
+# FlatnessScan
 
 **Author:** Luciano Ristori  
 **Date:** October 2025  
@@ -10,7 +10,14 @@
 `FlatnessScan` analyzes CMM (Coordinate Measurement Machine) surface measurements to determine the flatness of a scanned surface.  
 It fits a plane to the measured points, computes residuals (ΔZ, ΔR), and generates histograms and 2D color maps using ROOT.
 
-This version introduces integration with the shared `common` module, which now provides unified point handling and optional label support.
+**Versioning:** the version is the Git tag of this repository, taken at build
+time with `git describe --tags --always --dirty` (for example `v2.1.1-9-gd2488eb`
+means 9 commits after tag `v2.1.1`; a `-dirty` suffix means uncommitted changes).
+The version of `common` is recorded the same way. Both are printed at the top
+of every run's `.log` and stored in the `.root` file as `FlatnessScanVersion`
+and `CommonVersion`. Build with `make` so these get filled in.
+
+The program integrates with the shared `common` module, which now provides unified point handling and optional label support.
 
 ---
 
