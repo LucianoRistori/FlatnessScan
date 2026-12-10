@@ -50,3 +50,18 @@ The program integrates with the shared `common` module, which now provides unifi
 ```bash
 make clean
 make
+
+---
+
+## Results table
+
+`makeResultsTable.py` collects the results of many scans into one table:
+
+```bash
+python3 makeResultsTable.py /path/to/_Results ["Title"]
+```
+
+It reads the `.log` of every run folder (`<Plank><Top|Bottom>Scan_<YYYYMMDDhhmmss>_<N>`)
+and writes `FlatnessSummary.csv`, `FlatnessSummary.pdf` (printable) and
+`FlatnessSummary.html` (each result links to that scan's `_summary.png`) into the
+results folder. Requires matplotlib.
