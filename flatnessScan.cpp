@@ -238,6 +238,25 @@ double minimaxFunc(const double *x) {
 }
 
 //------------------------------------------------------------------------------
+// Bin width for the Z and deviation histograms, chosen from the data range:
+// about 100 bins across the plotted range, rounded to a 1-2-5 sequence
+// (0.1, 0.2, 0.5, 1, 2, 5 microns), and limited to between 0.1 micron
+// (the resolution of the Z readout) and 5 microns (the old fixed value,
+// still used for wide distributions such as the planks).
+//------------------------------------------------------------------------------
+
+double niceBinWidth(double span) {
+    const double minWidth = 0.0001;  // mm (0.1 micron)
+    const double maxWidth = 0.005;   // mm (5 microns)
+    double raw = span / 100.0;
+    if (!(raw > 0)) return maxWidth;
+    double p = std::pow(10.0, std::floor(std::log10(raw)));
+    double f = raw / p;
+    double nice = (f <= 1.0) ? 1.0 : (f <= 2.0) ? 2.0 : (f <= 5.0) ? 5.0 : 10.0;
+    return std::min(maxWidth, std::max(minWidth, nice * p));
+}
+
+//------------------------------------------------------------------------------
 // Main program
 //------------------------------------------------------------------------------
 
@@ -478,11 +497,9 @@ int main(int argc, char *argv[]) {
 
     cout << "n = " << n << endl;
 
-    // Bin width for the Z-coordinate and residual/deviation histograms:
-    // the default formula below (used for X and Y) works out to a 1 micron
-    // bin, which is far finer than useful for a sub-millimeter surface
-    // measurement -- 5 microns per bin instead for those two.
-    const double coarseBinWidth = 0.005;  // mm (5 microns)
+    // Bin width for the X and Y histograms is 1 micron (formula below).
+    // The Z-coordinate and residual/deviation histograms use niceBinWidth(),
+    // which adapts to the spread of the data (0.1 to 5 microns per bin).
 
     for (int i = 0; i < n; ++i) {
         double min = mins[i], max = maxs[i];
@@ -490,7 +507,8 @@ int main(int argc, char *argv[]) {
         double margin = 0.5 * (max - min);
         int nBins = static_cast<int>((max - min + 2 * margin) * 1000 + 0.5);
         if (i == 2) {
-            nBins = std::max(1, static_cast<int>((max - min + 2 * margin) / coarseBinWidth + 0.5));
+            double zBinWidth = niceBinWidth(max - min + 2 * margin);
+            nBins = std::max(1, static_cast<int>((max - min + 2 * margin) / zBinWidth + 0.5));
         }
 
         std::string hname, htitle, xaxis;
@@ -515,7 +533,9 @@ int main(int argc, char *argv[]) {
             double devMinL = devMin, devMaxL = devMax;
             if (devMinL == devMaxL) { devMinL -= 0.5; devMaxL += 0.5; }
             double devMargin = 0.5 * (devMaxL - devMinL);
-            int nBinsDev = std::max(1, static_cast<int>((devMaxL - devMinL + 2 * devMargin) / coarseBinWidth + 0.5));
+            double devBinWidth = niceBinWidth(devMaxL - devMinL + 2 * devMargin);
+            int nBinsDev = std::max(1, static_cast<int>((devMaxL - devMinL + 2 * devMargin) / devBinWidth + 0.5));
+            cout << "Deviation histogram bin width: " << devBinWidth * 1000.0 << " µm" << endl;
             auto *hDev = new TH1D("hDeviations", "Deviations from 3D Plane Fit",
                                   nBinsDev, devMinL - devMargin, devMaxL + devMargin);
             hDev->GetXaxis()->SetTitle("Residual [mm]");
