@@ -34,7 +34,10 @@
 //     6. Produces a 2D scatter plot of Y vs. X and displays all histograms
 //        and the scatter plot in interactive ROOT canvases.
 //     7. Detects whether the data lie on a regular (Nx × Ny) grid. If so,
-//        constructs a 2D “flatness map” histogram colored by Z values.
+//        constructs a 2D “flatness map” histogram colored by deviation from
+//        the fitted plane. If not, draws instead a colored point map: one
+//        marker per measured point at its (X, Y), colored by its deviation,
+//        with the same color-scale legend.
 //     8. Writes all histograms and the TGraph to an output ROOT file
 //        ("output.root") and displays all results.
 //
@@ -48,8 +51,8 @@
 //   - ROOT file (histograms and scatter plots) plus the matching ".log" file.
 //   - PDF snapshot of the deviations-from-fit histogram ("..._deviations.pdf").
 //   - PDF snapshot of the 2D flatness color map, with its color-scale legend
-//     ("..._flatnessMap.pdf"; only produced when the (X,Y) points form a
-//     regular grid).
+//     ("..._flatnessMap.pdf"; a binned color map when the (X,Y) points form
+//     a regular grid, otherwise a map of colored points).
 //   - One-page presentation-ready summary image ("..._summary.png", 16:9)
 //     combining the best-fit plane residual RMS, the GD&T ASME Y14.5
 //     flatness result, the deviations histogram, and the 2D color map with
@@ -115,6 +118,10 @@
 #include "TGraph.h"
 #include "TStyle.h"
 #include "TColor.h"
+#include "TGraph2D.h"
+#include "TMarker.h"
+#include <map>
+#include <numeric>
 
 #include "Math/Minimizer.h"
 #include "Math/Factory.h"
@@ -645,8 +652,83 @@ int main(int argc, char *argv[]) {
 		hZ->SetStats(0);  // disables stats box for this histogram
         hZ->Write();
     } else {
-        std::cerr << "Warning: points are not on a regular grid — skipping flatness map.\n";
+        std::cerr << "Warning: points are not on a regular grid — drawing a colored point map instead of the grid flatness map.\n";
     }
+
+    // 7b. Colored point map -- ONLY when no regular grid was found (hZ is
+    //     null). Each measured point is drawn as a marker at its (X, Y)
+    //     position, colored by its deviation from the fitted plane, with
+    //     the same palette and color-scale legend as the grid map.
+    //
+    //     hPts is a 1x1 TH2D used only as a frame: it carries the axis
+    //     ranges and titles, and its minimum/maximum/contour levels define
+    //     the color scale of the legend that "COLZ" draws. The
+    //     markers are colored with exactly the same level -> color mapping
+    //     ROOT uses for "COLZ", so markers and legend always agree.
+    TH2D *hPts = nullptr;
+    TGraph2D *gDev = nullptr;   // (X, Y, deviation) of every point, saved to the ROOT file
+    double mapXmin = 0, mapXmax = 0, mapYmin = 0, mapYmax = 0;  // map plot extent [mm]
+
+    if (hZ) {
+        mapXmin = grid.xMin - grid.dx/2;  mapXmax = grid.xMax + grid.dx/2;
+        mapYmin = grid.yMin - grid.dy/2;  mapYmax = grid.yMax + grid.dy/2;
+    } else {
+        double xr = maxs[0] - mins[0], yr = maxs[1] - mins[1];
+        if (xr <= 0) xr = 1.0;
+        if (yr <= 0) yr = 1.0;
+        const double padFrac = 0.04;  // small margin so edge markers aren't cut in half
+        mapXmin = mins[0] - padFrac * xr;  mapXmax = maxs[0] + padFrac * xr;
+        mapYmin = mins[1] - padFrac * yr;  mapYmax = maxs[1] + padFrac * yr;
+
+        hPts = new TH2D("hPointMap", "Flatness Map (measured points);X [mm];Y [mm];Deviation [mm]",
+                        1, mapXmin, mapXmax, 1, mapYmin, mapYmax);
+        hPts->SetDirectory(nullptr);
+        hPts->SetStats(0);
+        double zlo = devMin, zhi = devMax;
+        if (zlo == zhi) { zlo -= 0.001; zhi += 0.001; }
+        hPts->SetMinimum(zlo);
+        hPts->SetMaximum(zhi);
+        hPts->SetContour(gStyle->GetNumberContours());
+        hPts->SetBinContent(1, 1, zlo - 1000.0 * (zhi - zlo));  // below range: not painted
+
+        gDev = new TGraph2D(static_cast<int>(points.size()));
+        gDev->SetName("gDevMap");
+        gDev->SetTitle("Deviation from fitted plane;X [mm];Y [mm];Deviation [mm]");
+        for (size_t i = 0; i < points.size(); ++i)
+            gDev->SetPoint(static_cast<int>(i), points[i].coords[0], points[i].coords[1], devVals[i]);
+        gDev->SetDirectory(nullptr);
+        outfile.cd();
+        gDev->Write();
+    }
+    double mapXrange = mapXmax - mapXmin;
+    double mapYrange = mapYmax - mapYmin;
+
+    // Draws the colored point map into the CURRENT pad (cd() to it first,
+    // and set its margins before calling). markerSize is in ROOT units.
+    auto drawPointMap = [&](double markerSize) {
+        if (!hPts) return;
+        hPts->GetXaxis()->SetTitleOffset(1.2);
+        hPts->GetYaxis()->SetTitleOffset(1.6);
+        // "COLZ" draws the axes plus the color-scale legend. The single
+        // bin holds a value below the color-scale minimum (set below), so
+        // ROOT leaves it unpainted and the plot area stays white.
+        hPts->Draw("COLZ");
+
+        const int nColors = gStyle->GetNumberOfColors();
+        const int nLevels = hPts->GetContour();
+        const double zlo = hPts->GetMinimum(), zhi = hPts->GetMaximum();
+        for (size_t i = 0; i < points.size(); ++i) {
+            int level = static_cast<int>((devVals[i] - zlo) / (zhi - zlo) * nLevels);
+            level = std::max(0, std::min(nLevels - 1, level));
+            int colorIndex = static_cast<int>((level + 0.99) * nColors / nLevels);
+            colorIndex = std::max(0, std::min(nColors - 1, colorIndex));
+            TMarker *m = new TMarker(points[i].coords[0], points[i].coords[1], 20);
+            m->SetMarkerColor(gStyle->GetColorPalette(colorIndex));
+            m->SetMarkerSize(markerSize);
+            m->Draw();
+        }
+        gPad->RedrawAxis();
+    };
 
     // 8. Display results
     int canvasWidth = 800, canvasHeight = 600;
@@ -676,11 +758,15 @@ int main(int argc, char *argv[]) {
     g2->Draw("AP");
     c2->Update();
 
-    if (hZ) {
+    // Standalone flatness map: the grid color map (hZ) when the points are
+    // on a regular grid, otherwise the colored point map (hPts).
+    if (hZ || hPts) {
 
 
-    double xrange = grid.xMax - grid.xMin;
-	double yrange = grid.yMax - grid.yMin;
+    // Grid map: aspect from the grid extent, exactly as before.
+    // Point map: aspect from the plotted X/Y extent.
+    double xrange = hZ ? (grid.xMax - grid.xMin) : mapXrange;
+	double yrange = hZ ? (grid.yMax - grid.yMin) : mapYrange;
 
 	int width = 800;
 	int height = 800;
@@ -699,18 +785,21 @@ int main(int argc, char *argv[]) {
         cMap->SetRightMargin(0.18);
         cMap->SetBottomMargin(0.12);
         cMap->SetTopMargin(0.08);
-        hZ->SetStats(0);
-        hZ->GetXaxis()->SetTitleOffset(1.2);
-        hZ->GetYaxis()->SetTitleOffset(1.6);
-
         gPad->SetFixedAspectRatio();
 
-        hZ->Draw("COLZ");
-        drawUnmeasuredMask();
+        if (hZ) {
+            hZ->SetStats(0);
+            hZ->GetXaxis()->SetTitleOffset(1.2);
+            hZ->GetYaxis()->SetTitleOffset(1.6);
+            hZ->Draw("COLZ");
+            drawUnmeasuredMask();
+        } else {
+            drawPointMap(1.0);
+        }
         cMap->Update();
 
         // Save a PDF snapshot of the 2D flatness map, including its color
-        // legend (drawn automatically by the "COLZ" draw option above).
+        // legend (drawn by "COLZ" for the grid map, or by drawPointMap()).
         flatnessMapPdfPath = outDir + inputBase + "_flatnessMap.pdf";
         cMap->SaveAs(flatnessMapPdfPath.c_str());
 
@@ -817,21 +906,21 @@ int main(int argc, char *argv[]) {
 		//     match the data's (xrange / yrange) aspect ratio -- exactly
 		//     like the standalone flatness-map PDF above -- then placed flush
 		//     against the left border and vertically centered within the
-		//     region below the histogram. Only produced when the points form
-		//     a regular grid. The freed-up vertical space from shrinking the
+		//     region below the histogram. When the points do not form a
+		//     regular grid, the colored point map is drawn here instead. The freed-up vertical space from shrinking the
 		//     title block above goes entirely into this region and the
 		//     histogram row above, growing both by the same proportion so
 		//     their relative sizing and alignment stay the same as before.
-		if (hZ) {
+		if (hZ || hPts) {
 			const double canvasWpx = 1920.0, canvasHpx = 1080.0;
 			// Region reserved for the map: left-aligned, bottom 46% of the canvas.
 			const double regionY1Ndc = 0.0, regionY2Ndc = 0.46;
 			const double regionWpx = canvasWpx;  // available width to fit within
 			const double regionHpx = (regionY2Ndc - regionY1Ndc) * canvasHpx;
 
-			double mapXrange = grid.xMax - grid.xMin;
-			double mapYrange = grid.yMax - grid.yMin;
-			double dataAspect = mapXrange / mapYrange;  // width / height
+			double aspXrange = hZ ? (grid.xMax - grid.xMin) : mapXrange;
+			double aspYrange = hZ ? (grid.yMax - grid.yMin) : mapYrange;
+			double dataAspect = aspXrange / aspYrange;  // width / height
 
 			// "Contain" fit: shrink to the region's width or height,
 			// whichever binds first, preserving dataAspect exactly.
@@ -867,8 +956,12 @@ int main(int argc, char *argv[]) {
 			padMap->SetBottomMargin(0.12);
 			padMap->SetTopMargin(0.08);
 			gPad->SetFixedAspectRatio();
-			hZ->Draw("COLZ");
-			drawUnmeasuredMask();
+			if (hZ) {
+				hZ->Draw("COLZ");
+				drawUnmeasuredMask();
+			} else {
+				drawPointMap(0.9);
+			}
 		} else {
 			cSummary->cd();
 			TLatex *latNoMap = new TLatex();
