@@ -289,6 +289,18 @@ int main(int argc, char *argv[]) {
 
 	std::string filename = argv[1];
 
+	// If the input name has no extension (no '.' after the last path
+	// separator), assume ".txt", the CMM export format: "Layer1P02TopScan"
+	// is read as "Layer1P02TopScan.txt".
+	{
+		size_t lastSep = filename.find_last_of("/\\");
+		std::string leaf = (lastSep == std::string::npos) ? filename : filename.substr(lastSep + 1);
+		if (!leaf.empty() && leaf.find('.') == std::string::npos) {
+			filename += ".txt";
+			std::cout << "Input has no extension: using " << filename << std::endl;
+		}
+	}
+
 	// Default output basename tracks the input file: strip any directory
 	// path and extension from the input filename. An explicit output name
 	// on the command line (argv[2]) still overrides everything below.
