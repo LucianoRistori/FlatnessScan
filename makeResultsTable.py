@@ -9,6 +9,12 @@ by side) to
     <resultsDir>/FlatnessSummary.csv
     <resultsDir>/FlatnessSummary.pdf
     <resultsDir>/FlatnessSummary.html   (open in a browser; clickable)
+If the scans were analyzed with "flatnessScan --modules" (each folder then
+has a <name>_modules.csv), it also writes the flatness of every module
+region, one line per plank, to
+    <resultsDir>/ModuleFlatnessSummary.csv   (points, sigma, flatness)
+    <resultsDir>/ModuleFlatnessSummary.pdf
+    <resultsDir>/ModuleFlatnessSummary.html  (each value links to its plot)
 
 Usage:
     python3 makeResultsTable.py /path/to/_Results ["Title"]
@@ -99,8 +105,187 @@ def collect(results_dir):
             "points": info.get("points") or "",
             "sigma": f"{float(info['sigma']):.1f}" if info.get("sigma") else "",
             "flatness": f"{float(info['flatness']):.1f}" if info.get("flatness") else "",
+            "modules": read_modules(d, logs[0].stem) if logs else None,
         }
     return planks, warnings, versions
+
+
+def read_modules(d, stem):
+    """Rows of <stem>_modules.csv (written by flatnessScan --modules) as a
+    list of (region, points, sigma, flatness, png), or None if absent."""
+    f = d / f"{stem}_modules.csv"
+    if not f.exists():
+        return None
+    out = []
+    with open(f, newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            reg = r["Region"]
+            png = d / (f"{stem}_summary.png" if reg == "Full" else f"{stem}_{reg}_summary.png")
+            out.append((reg, r["Points"], r["Sigma_um"], r["Flatness_um"],
+                        f"{d.name}/{png.name}" if png.exists() else None))
+    return out
+
+
+def write_module_tables(results_dir, title, planks, versions, generated):
+    """ModuleFlatnessSummary.csv/.pdf/.html: one line per plank, flatness of
+    the whole face and of each module region, top then bottom."""
+    import html as _html
+    import statistics
+    cols = []  # (side, region) in order of first appearance
+    for p in planks.values():
+        for side in ("Top", "Bottom"):
+            for reg, *_ in (p.get(side, {}).get("modules") or []):
+                if (side, reg) not in cols:
+                    cols.append((side, reg))
+    if not cols:
+        return []
+    cols.sort(key=lambda c: (c[0] != "Top", c[1] != "Full"))  # stable: keeps module order
+    names = sorted(planks, key=plank_sort_key)
+    cell = {}  # (plank, side, region) -> (points, sigma, flatness, png)
+    for pl in names:
+        for side in ("Top", "Bottom"):
+            for reg, n, sg, fl, png in (planks[pl].get(side, {}).get("modules") or []):
+                cell[(pl, side, reg)] = (n, sg, fl, png)
+    # usual number of points per region; others get a '*' and a footnote
+    usual = {}
+    for side, reg in cols:
+        ns = [cell[(pl, side, reg)][0] for pl in names if (pl, side, reg) in cell]
+        usual[(side, reg)] = statistics.mode(ns) if ns else ""
+    notes = []
+    for pl in names:
+        for side, reg in cols:
+            c = cell.get((pl, side, reg))
+            if c and reg != "Full" and c[0] != usual[(side, reg)]:
+                notes.append(f"{pl} {side} {reg}: {c[0]} points instead of {usual[(side, reg)]}.")
+    label = lambda side, reg: f"{side}\nwhole face" if reg == "Full" else reg
+
+    # CSV: points, sigma, flatness for every region
+    csv_path = results_dir / "ModuleFlatnessSummary.csv"
+    with open(csv_path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["Plank"] + [f"{s} {r} {q}" for s, r in cols
+                                for q in ("points", "σ (µm)", "flatness (µm)")])
+        for pl in names:
+            row = [pl]
+            for s, r in cols:
+                c = cell.get((pl, s, r))
+                row += [c[0], c[1], c[2]] if c else ["", "", ""]
+            w.writerow(row)
+
+    def fl_text(pl, s, r):
+        c = cell.get((pl, s, r))
+        if not c or not c[2]:
+            return ""
+        return f"{float(c[2]):.1f}" + ("*" if r != "Full" and c[0] != usual[(s, r)] else "")
+    stats = []
+    for lab, fn in (("Mean", statistics.mean), ("Max", max)):
+        vals = []
+        for s, r in cols:
+            v = [float(cell[(pl, s, r)][2]) for pl in names
+                 if (pl, s, r) in cell and cell[(pl, s, r)][2] not in ("", "nan")]
+            vals.append(f"{fn(v):.1f}" if v else "")
+        stats.append([lab] + vals)
+    header = ["Plank"] + [label(s, r) for s, r in cols]
+    rows = [[pl] + [fl_text(pl, s, r) for s, r in cols] for pl in names]
+    sub = ("ASME Y14.5 flatness (µm) of the whole face and of each module region "
+           "(rectangle spanned by the module's 4 mounting holes), each with its own best-fit plane")
+    foot = f"Generated {generated} from {title}/{results_dir.name}"
+    if versions:
+        foot += "  ·  " + "; ".join(sorted(versions))
+
+    # PDF
+    from matplotlib.backends.backend_pdf import PdfPages
+    pdf_path = results_dir / "ModuleFlatnessSummary.pdf"
+    full_cols = [i + 1 for i, (s, r) in enumerate(cols) if r == "Full"]
+    with PdfPages(pdf_path) as pdf:
+        fig = plt.figure(figsize=(11, 8.5))
+        fig.text(0.05, 0.95, f"Module flatness summary  —  {title}", fontsize=16, weight="bold", va="top")
+        fig.text(0.05, 0.91, sub, fontsize=9, va="top", color="#444")
+        ax = fig.add_axes([0.05, 0.10, 0.90, 0.78])
+        ax.axis("off")
+        allrows = rows + stats
+        n = len(allrows) + 1
+        row_h = min(0.8 / n, 0.06)
+        t = ax.table(cellText=allrows, colLabels=header, loc="upper center", cellLoc="center",
+                     bbox=[0, 1 - row_h * (n + 0.6), 1, row_h * (n + 0.6)])
+        t.auto_set_font_size(False)
+        t.set_fontsize(9)
+        for (r, c), ce in t.get_celld().items():
+            ce.set_edgecolor("#555")
+            ce.set_linewidth(0.6)
+            if r == 0:
+                ce.set_facecolor("#dfe6ee")
+                ce.set_text_props(weight="bold")
+                ce.set_height(ce.get_height() * 1.6)
+            elif r > len(rows):
+                ce.set_facecolor("#e9e9e9")
+                ce.set_text_props(weight="bold")
+            elif r % 2 == 0:
+                ce.set_facecolor("#f6f6f6")
+            if c in full_cols and r > 0:
+                ce.set_text_props(weight="bold")
+        y = 0.065
+        for note in ["* " + x for x in notes]:
+            fig.text(0.05, y, note, fontsize=7.5, color="#444")
+            y -= 0.015
+        fig.text(0.05, 0.02, foot, fontsize=7, color="#666")
+        pdf.savefig(fig)
+        plt.close(fig)
+
+    # HTML: every value links to the summary plot of that face or module
+    esc = _html.escape
+    first_bottom = next((i + 1 for i, (s, r) in enumerate(cols) if s == "Bottom"), None)
+    def td(content, c, cls=""):
+        classes = ([cls] if cls else []) + (["sep"] if c == first_bottom else []) + \
+                  (["full"] if c in full_cols else [])
+        return f"<td class='{' '.join(classes)}'>{content}</td>" if classes else f"<td>{content}</td>"
+    head = "".join(f"<th{' class=sep' if i == first_bottom else ''}>{esc(h).replace(chr(10), '<br>')}</th>"
+                   for i, h in enumerate(header))
+    body = []
+    for pl, row in zip(names, rows):
+        cells = [td(esc(pl), 0, "plank")]
+        for i, ((s, r), val) in enumerate(zip(cols, row[1:]), 1):
+            c = cell.get((pl, s, r))
+            if c and c[3] and val:
+                tip = f"{pl} {s} {'whole face' if r == 'Full' else r}: {c[0]} points, σ = {float(c[1]):.1f} µm"
+                cells.append(td(f"<a href='{quote(c[3])}' target='_blank' title='{esc(tip)}'>{esc(val)}</a>", i))
+            else:
+                cells.append(td(esc(val), i))
+        body.append("<tr>" + "".join(cells) + "</tr>")
+    for srow in stats:
+        body.append("<tr class='stat'>" + td(esc(srow[0]), 0, "plank") +
+                    "".join(td(esc(v), i) for i, v in enumerate(srow[1:], 1)) + "</tr>")
+    note_html = "".join(f"<p class='note'>* {esc(x)}</p>" for x in notes)
+    html_path = results_dir / "ModuleFlatnessSummary.html"
+    html_path.write_text(f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Module flatness summary — {esc(title)}</title>
+<style>
+ body {{ font-family: -apple-system, Helvetica, Arial, sans-serif; margin: 2em; color: #222; }}
+ h1 {{ font-size: 1.5em; margin-bottom: 0.2em; }}
+ p.sub {{ color: #555; font-size: 0.9em; margin-top: 0; }}
+ table {{ border-collapse: collapse; font-size: 0.9em; }}
+ th, td {{ border: 1px solid #666; padding: 4px 10px; text-align: center; }}
+ th {{ background: #dfe6ee; }}
+ tr:nth-child(even) td {{ background: #f6f6f6; }}
+ tr.stat td {{ background: #e9e9e9; font-weight: 600; }}
+ td.plank, td.full {{ font-weight: 600; }}
+ .sep {{ border-left: 2px solid #333; }}
+ a {{ color: #1a4fa0; text-decoration: none; display: block; }}
+ a:hover {{ text-decoration: underline; }}
+ p.note {{ color: #444; font-size: 0.8em; margin: 0.3em 0; }}
+ p.foot {{ color: #777; font-size: 0.75em; }}
+</style></head><body>
+<h1>Module flatness summary — {esc(title)}</h1>
+<p class="sub">{esc(sub)} · click a value to open its summary plot</p>
+<table><thead><tr>{head}</tr></thead><tbody>
+{chr(10).join(body)}
+</tbody></table>
+{note_html}
+<p class="foot">{esc(foot)}</p>
+</body></html>
+""", encoding="utf-8")
+    return [csv_path, pdf_path, html_path]
 
 
 def plank_sort_key(name):
@@ -231,6 +416,8 @@ def main():
 """, encoding="utf-8")
 
     print(f"{len(rows)} planks written to:\n  {csv_path}\n  {pdf_path}\n  {html_path}")
+    for f in write_module_tables(results_dir, title, planks, versions, generated):
+        print(f"  {f}")
     for w in warnings:
         print("WARNING:", w)
 
