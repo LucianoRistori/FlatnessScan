@@ -88,7 +88,10 @@ def collect(results_dir):
             warnings.append(f"{d.name}: no flatness result in log")
         if info.get("version"):
             versions.add(f"FlatnessScan {info['version']}, common {info.get('common') or '?'}")
-        pngs = sorted(d.glob("*_summary.png"))
+        # The full-scan slide is <log stem>_summary.png; with --modules the
+        # folder also holds per-module slides (<stem>_M2_summary.png, ...).
+        pngs = [logs[0].with_name(logs[0].stem + "_summary.png")] if logs else []
+        pngs = [p for p in pngs if p.exists()] or sorted(d.glob("*_summary.png"))
         when = datetime.strptime(ts, "%Y%m%d%H%M%S").strftime("%Y-%m-%d %H:%M")
         planks.setdefault(plank, {})[side] = {
             "time": when,
