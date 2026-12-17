@@ -27,6 +27,10 @@ COMMON_GIT_VERSION := $(shell git -C $(COMMON_DIR) describe --tags --always --di
 VERSION_FLAGS = -DFLATNESSSCAN_GIT_VERSION='"$(GIT_VERSION)"' \
                 -DCOMMON_GIT_VERSION='"$(COMMON_GIT_VERSION)"'
 
+# Default module geometry file for "flatnessScan --modules": the copy in
+# this source folder (absolute path, so the installed binary finds it).
+MODULES_FLAGS = -DMODULES_DEFAULT_FILE='"$(CURDIR)/modules_L1.txt"'
+
 # Sources
 SRCS = flatnessScan.cpp \
        $(COMMON_DIR)/Points.cpp
@@ -57,7 +61,7 @@ $(TARGET): $(OBJS)
 
 # Compile
 %.o: %.cpp
-	$(CXX) $(CXXFLAGS) $(ROOTCFLAGS) $(INCLUDES) $(VERSION_FLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(ROOTCFLAGS) $(INCLUDES) $(VERSION_FLAGS) $(MODULES_FLAGS) -c $< -o $@
 
 # version.stamp is rewritten only when the Git version strings change, so
 # flatnessScan.o is recompiled whenever the version changes (e.g. after a

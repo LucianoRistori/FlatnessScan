@@ -120,6 +120,8 @@
 #include "TColor.h"
 #include "TGraph2D.h"
 #include "TMarker.h"
+#include "TDirectory.h"
+#include <cctype>
 #include <map>
 #include <numeric>
 
@@ -264,133 +266,132 @@ double niceBinWidth(double span) {
 }
 
 //------------------------------------------------------------------------------
-// Main program
+// Module regions (--modules)
+//
+// The geometry file (default: modules_L1.txt in the source folder; see
+// MODULES_DEFAULT_FILE in the Makefile) has two kinds of lines, plus blank
+// lines and '#' comments:
+//
+//   face   <top|bottom>  X0  Y0  YSIGN
+//       maps scan (x, y) to drawing (X, Y):  X = x + X0,  Y = Y0 + YSIGN * y
+//   module <top|bottom>  <name>  X1 Y1  X2 Y2  X3 Y3  X4 Y4
+//       drawing coordinates [mm] of the module's 4 mounting holes
+//
+// The region of a module is the bounding rectangle of its 4 holes, taken
+// into scan coordinates. The face (top or bottom) is taken from the input
+// file name, which must contain "top" or "bottom" (case-insensitive).
 //------------------------------------------------------------------------------
 
-int main(int argc, char *argv[]) {
+#ifndef MODULES_DEFAULT_FILE
+#define MODULES_DEFAULT_FILE "modules_L1.txt"
+#endif
 
-// Usage:
-//
-//   ./flatnessScan input.csv [output.root]
-//
-//------------------------------------------------------------------------------
-// 1. Parse command-line arguments, set up the log file, and initialize the
-//    ROOT application.
-//------------------------------------------------------------------------------
-////
-// If no output file is specified, defaults to "output.root".
-// If the name given does not end with ".root", the extension is added automatically.
-//
+struct FaceMap { double x0 = 0, y0 = 0, ysign = 1; };
+struct ModuleDef { std::string face, name; double hx[4], hy[4]; };
+struct ModuleGeometry {
+    std::map<std::string, FaceMap> faces;
+    std::vector<ModuleDef> modules;
+};
+struct ModuleRegion { std::string name; double xMin, xMax, yMin, yMax; };
 
-	if (argc < 2) {
-		std::cerr << "Usage: " << argv[0] << " input.csv [output.root]" << std::endl;
-		return 1;
-	}
+static std::string toLower(std::string t) {
+    for (auto &c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return t;
+}
 
-	std::string filename = argv[1];
-
-	// If the input name has no extension (no '.' after the last path
-	// separator), assume ".txt", the CMM export format: "Layer1P02TopScan"
-	// is read as "Layer1P02TopScan.txt".
-	{
-		size_t lastSep = filename.find_last_of("/\\");
-		std::string leaf = (lastSep == std::string::npos) ? filename : filename.substr(lastSep + 1);
-		if (!leaf.empty() && leaf.find('.') == std::string::npos) {
-			filename += ".txt";
-			std::cout << "Input has no extension: using " << filename << std::endl;
-		}
-	}
-
-	// Default output basename tracks the input file: strip any directory
-	// path and extension from the input filename. An explicit output name
-	// on the command line (argv[2]) still overrides everything below.
-	//
-	// Every run is collected into its own fresh subfolder named after the
-	// input file, created alongside it -- the SEQUENTIAL NUMBER is on the
-	// folder, not on the files inside it (e.g. input "myPoints.csv"
-	// produces "myPoints_1/myPoints.root" + "myPoints_1/myPoints.log" on
-	// the first run, "myPoints_2/myPoints.root" + "myPoints_2/myPoints.log"
-	// on the next, and so on).
-	std::string inputBase = filename;
-	std::string inputDir;  // directory the input file lives in, including trailing slash (may be empty)
-	size_t slashPos = inputBase.find_last_of("/\\");
-	if (slashPos != std::string::npos) {
-		inputDir = inputBase.substr(0, slashPos + 1);
-		inputBase = inputBase.substr(slashPos + 1);
-	}
-	size_t dotPos = inputBase.find_last_of('.');
-	if (dotPos != std::string::npos) inputBase = inputBase.substr(0, dotPos);
-
-	// outDir holds the directory all outputs for this run land in (the
-	// fresh numbered subfolder in the default case, or whatever directory
-	// the explicit output name points at). Used later to place the PDF
-	// snapshots of the deviations histogram and the flatness map.
-	std::string outname;
-	std::string outDir;
-	if (argc >= 3) {
-		outname = argv[2];
-		size_t outSlash = outname.find_last_of("/\\");
-		outDir = (outSlash != std::string::npos) ? outname.substr(0, outSlash + 1) : "";
-	} else {
-		int runN = 1;
-		while (true) {
-			outDir = inputDir + inputBase + "_" + std::to_string(runN) + "/";
-			if (!std::filesystem::exists(outDir)) break;
-			++runN;
-		}
-		std::filesystem::create_directories(outDir);
-		outname = outDir + inputBase + ".root";
-	}
-	// Append ".root" if missing (case-insensitive)
-	if (outname.size() < 5 ||
-		(outname.substr(outname.size() - 5) != ".root" &&
-		 outname.substr(outname.size() - 5) != ".ROOT")) {
-		outname += ".root";
-	}
-
-	// Derive a matching log file name (same base name, ".log" extension) and
-	// mirror everything written to std::cout / std::cerr into it, so every
-	// run leaves a complete text record alongside the ROOT output file.
-	std::string logname = outname.substr(0, outname.size() - 5) + ".log";
-	std::ofstream logFile(logname.c_str());
-	if (!logFile) {
-		std::cerr << "Warning: could not open log file \"" << logname
-		          << "\" -- continuing without a log file." << std::endl;
-	}
-	TeeBuf teeOutBuf(std::cout.rdbuf(), logFile.rdbuf());
-	TeeBuf teeErrBuf(std::cerr.rdbuf(), logFile.rdbuf());
-	std::streambuf* origCoutBuf = std::cout.rdbuf(&teeOutBuf);
-	std::streambuf* origCerrBuf = std::cerr.rdbuf(&teeErrBuf);
-
-	cout << "\n====================================\n";
-	cout << " FlatnessScan " << FLATNESSSCAN_GIT_VERSION << " — Luciano Ristori\n";
-	cout << " common:      " << COMMON_GIT_VERSION << "\n";
-	cout << " Built: " << __DATE__ << " " << __TIME__ << endl;
-	cout << "====================================\n";
-	cout << "Log file: " << logname << endl;
-
-	// Initialize ROOT GUI
-	TApplication app("app", &argc, argv);
-	gROOT->SetBatch(false); // enable GUI
-	TH1::AddDirectory(kTRUE);
-
-    // 2. Read 3D points from input file
-    
-	cout << "Data file: " << filename << endl;
-    int n = 3;
-    std::vector<Point> points = readPoints(filename, n);
-    if (points.empty()) {
-        std::cerr << "No valid points found. Exiting." << std::endl;
-        return 1;
+// Reads the geometry file; on error prints a message and returns false.
+bool loadModuleGeometry(const std::string &path, ModuleGeometry &g) {
+    std::ifstream in(path);
+    if (!in) { std::cerr << "Error: cannot open module geometry file \"" << path << "\"\n"; return false; }
+    std::string line; int lineNo = 0;
+    while (std::getline(in, line)) {
+        ++lineNo;
+        size_t hash = line.find('#');
+        if (hash != std::string::npos) line = line.substr(0, hash);
+        std::istringstream ss(line);
+        std::string kind;
+        if (!(ss >> kind)) continue;
+        kind = toLower(kind);
+        if (kind == "face") {
+            std::string f; FaceMap fm;
+            if (!(ss >> f >> fm.x0 >> fm.y0 >> fm.ysign) || (fm.ysign != 1 && fm.ysign != -1)) {
+                std::cerr << "Error: " << path << " line " << lineNo << ": expected 'face <top|bottom> X0 Y0 +1|-1'\n";
+                return false;
+            }
+            g.faces[toLower(f)] = fm;
+        } else if (kind == "module") {
+            ModuleDef m;
+            ss >> m.face >> m.name;
+            bool ok = !m.name.empty();
+            for (int i = 0; i < 4 && ok; ++i) ok = static_cast<bool>(ss >> m.hx[i] >> m.hy[i]);
+            if (!ok) {
+                std::cerr << "Error: " << path << " line " << lineNo << ": expected 'module <top|bottom> <name> X1 Y1 X2 Y2 X3 Y3 X4 Y4'\n";
+                return false;
+            }
+            m.face = toLower(m.face);
+            g.modules.push_back(m);
+        } else {
+            std::cerr << "Error: " << path << " line " << lineNo << ": unknown keyword '" << kind << "'\n";
+            return false;
+        }
     }
+    return true;
+}
 
+// Bounding rectangle of the module's 4 holes, in scan coordinates.
+ModuleRegion moduleRegion(const ModuleDef &m, const FaceMap &fm) {
+    ModuleRegion r{m.name, std::numeric_limits<double>::max(), std::numeric_limits<double>::lowest(),
+                   std::numeric_limits<double>::max(), std::numeric_limits<double>::lowest()};
+    for (int i = 0; i < 4; ++i) {
+        double x = m.hx[i] - fm.x0;
+        double y = (m.hy[i] - fm.y0) / fm.ysign;
+        r.xMin = std::min(r.xMin, x); r.xMax = std::max(r.xMax, x);
+        r.yMin = std::min(r.yMin, y); r.yMax = std::max(r.yMax, y);
+    }
+    return r;
+}
+
+//------------------------------------------------------------------------------
+// Result of one surface analysis (the full scan, or one module region).
+//------------------------------------------------------------------------------
+
+struct SurfaceResult {
+    size_t nPoints = 0;
+    double sigmaUm = 0;      // RMS of residuals from the least-squares plane [µm]
+    double flatnessUm = 0;   // ASME Y14.5 minimum-zone flatness [µm]
+    std::vector<TH1D*> hists;
+    TGraph *g2 = nullptr;
+    TH2D *hZ = nullptr;
+    std::string deviationsPdfPath, flatnessMapPdfPath, summaryPngPath;
+};
+
+//------------------------------------------------------------------------------
+// analyzeSurface: the complete flatness analysis of one set of points --
+// least-squares plane, ASME minimum-zone flatness, histograms, flatness map,
+// PDF snapshots and the summary slide (steps 3 to 8b below). Called once
+// for the full scan and, with --modules, once more for each module region.
+//
+//   outDir   folder for the PDF/PNG outputs
+//   outBase  base name of those files (e.g. "Layer1P01TopScan_..." or
+//            "Layer1P01TopScan_..._M2"); also used in the summary title
+//   sfx      suffix for ROOT canvas names ("" for the full scan, "_M2" ...),
+//            so canvases of different regions do not replace each other
+//   dir      ROOT directory the histograms and graphs are written into
+//------------------------------------------------------------------------------
+
+SurfaceResult analyzeSurface(const std::vector<Point>& points,
+                             const std::string& outDir,
+                             const std::string& outBase,
+                             const std::string& sfx,
+                             TDirectory *dir) {
+    const int n = 3;
+    X.clear(); Y.clear(); Z.clear();
     for (auto &p : points) {
         X.push_back(p.coords[0]);
         Y.push_back(p.coords[1]);
         Z.push_back(p.coords[2]);
     }
 
-    cout << "Read " << points.size() << " valid points." << endl;
 
     // 3. Fit a 3D plane using Minuit2 (least-squares plane)
 
@@ -510,7 +511,7 @@ int main(int argc, char *argv[]) {
 	// 5. Create histograms for X, Y, Z, and residuals
 	//    → Provides coordinate distributions and flatness residuals for visualization
 
-    TFile outfile(outname.c_str(), "RECREATE");
+    dir->cd();
 
     std::vector<TH1D*> hists;
 
@@ -574,10 +575,7 @@ int main(int argc, char *argv[]) {
 
     // write code version to histogram file
 
-    TNamed versionTag("FlatnessScanVersion", FLATNESSSCAN_GIT_VERSION);
-	versionTag.Write();
-    TNamed commonVersionTag("CommonVersion", COMMON_GIT_VERSION);
-	commonVersionTag.Write();
+    // (code-version tags are written once, by main(), at the top of the file)
 
     for (auto h : hists) h->Write();
 
@@ -709,7 +707,7 @@ int main(int argc, char *argv[]) {
         for (size_t i = 0; i < points.size(); ++i)
             gDev->SetPoint(static_cast<int>(i), points[i].coords[0], points[i].coords[1], devVals[i]);
         gDev->SetDirectory(nullptr);
-        outfile.cd();
+        dir->cd();
         gDev->Write();
     }
     double mapXrange = mapXmax - mapXmin;
@@ -748,7 +746,7 @@ int main(int argc, char *argv[]) {
     std::string deviationsPdfPath, flatnessMapPdfPath;
 
     for (size_t i = 0; i < hists.size(); ++i) {
-        std::string cname = "cHist_" + std::to_string(i + 1);
+        std::string cname = "cHist_" + std::to_string(i + 1) + sfx;
         TCanvas *c = new TCanvas(cname.c_str(), hists[i]->GetTitle(), 50 + i * 30, 50 + i * 30,
                                  canvasWidth, canvasHeight);
         c->Connect("Closed()", "TApplication", gApplication, "Terminate()");
@@ -757,12 +755,12 @@ int main(int argc, char *argv[]) {
 
         // Save a PDF snapshot of the deviations-from-fit histogram.
         if (std::string(hists[i]->GetName()) == "hDeviations") {
-            deviationsPdfPath = outDir + inputBase + "_deviations.pdf";
+            deviationsPdfPath = outDir + outBase + "_deviations.pdf";
             c->SaveAs(deviationsPdfPath.c_str());
         }
     }
 
-    TCanvas *c2 = new TCanvas("c2", "2D Scatter (Y vs X)", 900, 150, 700, 600);
+    TCanvas *c2 = new TCanvas(("c2" + sfx).c_str(), "2D Scatter (Y vs X)", 900, 150, 700, 600);
     c2->Connect("Closed()", "TApplication", gApplication, "Terminate()");
     g2->SetMarkerStyle(20);
     g2->SetMarkerSize(0.8);
@@ -786,7 +784,7 @@ int main(int argc, char *argv[]) {
 	if(xrange > yrange) height = static_cast<int>(width * yrange/xrange);
 		else            width = static_cast<int>(height * xrange/yrange);
 
-	TCanvas *cMap = new TCanvas("cMap","Flatness Map",
+	TCanvas *cMap = new TCanvas(("cMap" + sfx).c_str(),"Flatness Map",
                             1650,150,width,height);
 
 
@@ -812,10 +810,10 @@ int main(int argc, char *argv[]) {
 
         // Save a PDF snapshot of the 2D flatness map, including its color
         // legend (drawn by "COLZ" for the grid map, or by drawPointMap()).
-        flatnessMapPdfPath = outDir + inputBase + "_flatnessMap.pdf";
+        flatnessMapPdfPath = outDir + outBase + "_flatnessMap.pdf";
         cMap->SaveAs(flatnessMapPdfPath.c_str());
 
-        outfile.cd();
+        dir->cd();
     	cMap->Write("cMap");
 	}
 
@@ -831,9 +829,9 @@ int main(int argc, char *argv[]) {
 	//     resolution well above screen size so text and plots stay crisp.
 	//------------------------------------------------------------------------------
 	{
-		std::string summaryPngPath = outDir + inputBase + "_summary.png";
+		std::string summaryPngPath = outDir + outBase + "_summary.png";
 
-		TCanvas *cSummary = new TCanvas("cSummary", "FlatnessScan Summary", 1900, 100, 1920, 1080);
+		TCanvas *cSummary = new TCanvas(("cSummary" + sfx).c_str(), "FlatnessScan Summary", 1900, 100, 1920, 1080);
 		cSummary->SetFillColor(kWhite);
 		cSummary->cd();
 
@@ -865,7 +863,7 @@ int main(int argc, char *argv[]) {
 		latTitle->SetTextFont(63);   // Helvetica bold, fixed pixel size
 		latTitle->SetTextSize(30);   // px -- reduced from the previous auto-fit size
 		latTitle->SetTextAlign(13);  // left, top
-		latTitle->DrawLatex(leftNdc, 0.985, ("FlatnessScan Summary  --  " + inputBase).c_str());
+		latTitle->DrawLatex(leftNdc, 0.985, ("FlatnessScan Summary  --  " + outBase).c_str());
 
 		// --- Deviations-from-fit histogram, left-aligned under the title. ---
 		const double histX1 = leftNdc, histX2 = leftNdc + 0.40;
@@ -990,6 +988,280 @@ int main(int argc, char *argv[]) {
 		std::cout << "Summary slide (PNG) written to " << summaryPngPath << std::endl;
 	}
 
+    SurfaceResult r;
+    r.nPoints = points.size();
+    r.sigmaUm = 1000.0 * sqrt(minChi2 / X.size());
+    r.flatnessUm = flatness * 1000.0;
+    r.hists = hists;
+    r.g2 = g2;
+    r.hZ = hZ;
+    r.deviationsPdfPath = deviationsPdfPath;
+    r.flatnessMapPdfPath = flatnessMapPdfPath;
+    r.summaryPngPath = outDir + outBase + "_summary.png";
+    return r;
+}
+
+//------------------------------------------------------------------------------
+// Main program
+//------------------------------------------------------------------------------
+
+int main(int argc, char *argv[]) {
+
+// Usage:
+//
+//   ./flatnessScan [--modules[=geometry.txt]] input.txt [output.root]
+//
+//------------------------------------------------------------------------------
+// 1. Parse command-line arguments, set up the log file, and initialize the
+//    ROOT application.
+//------------------------------------------------------------------------------
+////
+// If no output file is specified, defaults to "output.root".
+// If the name given does not end with ".root", the extension is added automatically.
+//
+
+	// Options (removed from argv before the positional arguments are read):
+	//   --modules          also analyze each module region (geometry from
+	//                      the default file MODULES_DEFAULT_FILE)
+	//   --modules=<file>   same, with another geometry file
+	bool doModules = false;
+	std::string modulesFile = MODULES_DEFAULT_FILE;
+	{
+		int k = 1;
+		for (int i = 1; i < argc; ++i) {
+			std::string a = argv[i];
+			if (a == "--modules") { doModules = true; }
+			else if (a.rfind("--modules=", 0) == 0) { doModules = true; modulesFile = a.substr(10); }
+			else argv[k++] = argv[i];
+		}
+		argc = k;
+		argv[argc] = nullptr;
+	}
+
+	if (argc < 2) {
+		std::cerr << "Usage: " << argv[0] << " [--modules[=geometry.txt]] input.txt [output.root]" << std::endl;
+		return 1;
+	}
+
+	std::string filename = argv[1];
+
+	// If the input name has no extension (no '.' after the last path
+	// separator), assume ".txt", the CMM export format: "Layer1P02TopScan"
+	// is read as "Layer1P02TopScan.txt".
+	{
+		size_t lastSep = filename.find_last_of("/\\");
+		std::string leaf = (lastSep == std::string::npos) ? filename : filename.substr(lastSep + 1);
+		if (!leaf.empty() && leaf.find('.') == std::string::npos) {
+			filename += ".txt";
+			std::cout << "Input has no extension: using " << filename << std::endl;
+		}
+	}
+
+	// Default output basename tracks the input file: strip any directory
+	// path and extension from the input filename. An explicit output name
+	// on the command line (argv[2]) still overrides everything below.
+	//
+	// Every run is collected into its own fresh subfolder named after the
+	// input file, created alongside it -- the SEQUENTIAL NUMBER is on the
+	// folder, not on the files inside it (e.g. input "myPoints.csv"
+	// produces "myPoints_1/myPoints.root" + "myPoints_1/myPoints.log" on
+	// the first run, "myPoints_2/myPoints.root" + "myPoints_2/myPoints.log"
+	// on the next, and so on).
+	std::string inputBase = filename;
+	std::string inputDir;  // directory the input file lives in, including trailing slash (may be empty)
+	size_t slashPos = inputBase.find_last_of("/\\");
+	if (slashPos != std::string::npos) {
+		inputDir = inputBase.substr(0, slashPos + 1);
+		inputBase = inputBase.substr(slashPos + 1);
+	}
+	size_t dotPos = inputBase.find_last_of('.');
+	if (dotPos != std::string::npos) inputBase = inputBase.substr(0, dotPos);
+
+	// --modules: find the face from the input name and load the module
+	// geometry now, so that a problem stops the program before the output
+	// folder is created.
+	ModuleGeometry geom;
+	std::string face;
+	if (doModules) {
+		std::string lb = toLower(inputBase);
+		bool isTop = lb.find("top") != std::string::npos;
+		bool isBottom = lb.find("bottom") != std::string::npos;
+		if (isTop == isBottom) {
+			std::cerr << "Error: --modules needs the input file name to contain either \"Top\" or \"Bottom\" ("
+			          << inputBase << ")" << std::endl;
+			return 1;
+		}
+		face = isTop ? "top" : "bottom";
+		if (!loadModuleGeometry(modulesFile, geom)) return 1;
+		if (!geom.faces.count(face)) {
+			std::cerr << "Error: no 'face " << face << "' line in " << modulesFile << std::endl;
+			return 1;
+		}
+		bool any = false;
+		for (const auto &m : geom.modules) any = any || (m.face == face);
+		if (!any) {
+			std::cerr << "Error: no modules for the " << face << " face in " << modulesFile << std::endl;
+			return 1;
+		}
+	}
+
+	// outDir holds the directory all outputs for this run land in (the
+	// fresh numbered subfolder in the default case, or whatever directory
+	// the explicit output name points at). Used later to place the PDF
+	// snapshots of the deviations histogram and the flatness map.
+	std::string outname;
+	std::string outDir;
+	if (argc >= 3) {
+		outname = argv[2];
+		size_t outSlash = outname.find_last_of("/\\");
+		outDir = (outSlash != std::string::npos) ? outname.substr(0, outSlash + 1) : "";
+	} else {
+		int runN = 1;
+		while (true) {
+			outDir = inputDir + inputBase + "_" + std::to_string(runN) + "/";
+			if (!std::filesystem::exists(outDir)) break;
+			++runN;
+		}
+		std::filesystem::create_directories(outDir);
+		outname = outDir + inputBase + ".root";
+	}
+	// Append ".root" if missing (case-insensitive)
+	if (outname.size() < 5 ||
+		(outname.substr(outname.size() - 5) != ".root" &&
+		 outname.substr(outname.size() - 5) != ".ROOT")) {
+		outname += ".root";
+	}
+
+	// Derive a matching log file name (same base name, ".log" extension) and
+	// mirror everything written to std::cout / std::cerr into it, so every
+	// run leaves a complete text record alongside the ROOT output file.
+	std::string logname = outname.substr(0, outname.size() - 5) + ".log";
+	std::ofstream logFile(logname.c_str());
+	if (!logFile) {
+		std::cerr << "Warning: could not open log file \"" << logname
+		          << "\" -- continuing without a log file." << std::endl;
+	}
+	TeeBuf teeOutBuf(std::cout.rdbuf(), logFile.rdbuf());
+	TeeBuf teeErrBuf(std::cerr.rdbuf(), logFile.rdbuf());
+	std::streambuf* origCoutBuf = std::cout.rdbuf(&teeOutBuf);
+	std::streambuf* origCerrBuf = std::cerr.rdbuf(&teeErrBuf);
+
+	cout << "\n====================================\n";
+	cout << " FlatnessScan " << FLATNESSSCAN_GIT_VERSION << " — Luciano Ristori\n";
+	cout << " common:      " << COMMON_GIT_VERSION << "\n";
+	cout << " Built: " << __DATE__ << " " << __TIME__ << endl;
+	cout << "====================================\n";
+	cout << "Log file: " << logname << endl;
+	if (doModules)
+		cout << "Modules: " << face << " face, geometry from " << modulesFile << endl;
+
+	// Initialize ROOT GUI
+	TApplication app("app", &argc, argv);
+	gROOT->SetBatch(false); // enable GUI
+	TH1::AddDirectory(kTRUE);
+
+    // 2. Read 3D points from input file
+    
+	cout << "Data file: " << filename << endl;
+    int n = 3;
+    std::vector<Point> points = readPoints(filename, n);
+    if (points.empty()) {
+        std::cerr << "No valid points found. Exiting." << std::endl;
+        return 1;
+    }
+
+    cout << "Read " << points.size() << " valid points." << endl;
+
+    TFile outfile(outname.c_str(), "RECREATE");
+
+    // write code version to histogram file
+    TNamed versionTag("FlatnessScanVersion", FLATNESSSCAN_GIT_VERSION);
+	versionTag.Write();
+    TNamed commonVersionTag("CommonVersion", COMMON_GIT_VERSION);
+	commonVersionTag.Write();
+
+    // Steps 3 to 8b for the full scan (interactive canvases as always).
+    SurfaceResult full = analyzeSurface(points, outDir, inputBase, "", &outfile);
+    std::vector<TH1D*> hists = full.hists;
+    TGraph *g2 = full.g2;
+    TH2D *hZ = full.hZ;
+    std::string deviationsPdfPath = full.deviationsPdfPath;
+    std::string flatnessMapPdfPath = full.flatnessMapPdfPath;
+
+    // 8c. --modules: the same analysis for each module region of this face.
+    //     The region is the bounding rectangle of the module's 4 mounting
+    //     holes, converted from drawing to scan coordinates. Module canvases
+    //     are made in batch mode (written to files, not opened on screen);
+    //     their ROOT objects go into a subdirectory per module (e.g. "M2").
+    std::vector<SurfaceResult> moduleResults;
+    if (doModules) {
+        const FaceMap &fm = geom.faces.at(face);
+        std::vector<ModuleRegion> regions;
+        for (const auto &m : geom.modules)
+            if (m.face == face) regions.push_back(moduleRegion(m, fm));
+
+        bool wasBatch = gROOT->IsBatch();
+        gROOT->SetBatch(true);
+        for (const auto &reg : regions) {
+            std::vector<Point> sub;
+            for (const auto &p : points)
+                if (p.coords[0] >= reg.xMin && p.coords[0] <= reg.xMax &&
+                    p.coords[1] >= reg.yMin && p.coords[1] <= reg.yMax)
+                    sub.push_back(p);
+            {
+                FloatingPointPrecision fpp(cout, 5);
+                cout << "\n====================================\n";
+                cout << " Module " << reg.name << " (" << face << " face): "
+                     << sub.size() << " points in scan x [" << reg.xMin << ", " << reg.xMax
+                     << "], y [" << reg.yMin << ", " << reg.yMax << "] mm\n";
+                cout << "====================================\n";
+            }
+            SurfaceResult mr;
+            if (sub.size() < 4) {
+                std::cerr << "Warning: module " << reg.name << " has fewer than 4 points -- skipped.\n";
+                mr.nPoints = sub.size();
+                mr.sigmaUm = mr.flatnessUm = std::numeric_limits<double>::quiet_NaN();
+            } else {
+                TDirectory *md = outfile.mkdir(reg.name.c_str());
+                mr = analyzeSurface(sub, outDir, inputBase + "_" + reg.name, "_" + reg.name, md);
+            }
+            moduleResults.push_back(mr);
+        }
+        gROOT->SetBatch(wasBatch);
+        outfile.cd();
+
+        // One line per region, full scan first, in "<input>_modules.csv".
+        std::string modCsvPath = outDir + inputBase + "_modules.csv";
+        std::ofstream modCsv(modCsvPath);
+        modCsv << "Region,Face,Points,Xmin_mm,Xmax_mm,Ymin_mm,Ymax_mm,Sigma_um,Flatness_um\n";
+        modCsv << std::fixed << std::setprecision(2);
+        modCsv << "Full," << face << "," << full.nPoints << ",,,,,"
+               << full.sigmaUm << "," << full.flatnessUm << "\n";
+        cout << "\n----------------------------------\n";
+        cout << "  Module summary (" << face << " face)\n";
+        cout << "  Region  Points   sigma [µm]  Flatness [µm]\n";
+        {
+            std::ios_base::fmtflags oldFlags = cout.flags();
+            std::streamsize oldPrec = cout.precision();
+            cout << std::fixed << std::setprecision(2);
+            cout << "  Full    " << std::setw(6) << full.nPoints << "   " << std::setw(10) << full.sigmaUm
+                 << "  " << std::setw(13) << full.flatnessUm << "\n";
+            for (size_t i = 0; i < regions.size(); ++i) {
+                const auto &reg = regions[i]; const auto &mr = moduleResults[i];
+                modCsv << reg.name << "," << face << "," << mr.nPoints << ","
+                       << reg.xMin << "," << reg.xMax << "," << reg.yMin << "," << reg.yMax << ","
+                       << mr.sigmaUm << "," << mr.flatnessUm << "\n";
+                cout << "  " << std::left << std::setw(6) << reg.name << std::right << "  "
+                     << std::setw(6) << mr.nPoints << "   " << std::setw(10) << mr.sigmaUm
+                     << "  " << std::setw(13) << mr.flatnessUm << "\n";
+            }
+            cout.flags(oldFlags);
+            cout.precision(oldPrec);
+        }
+        cout << "----------------------------------\n";
+        cout << "Module results (CSV) written to " << modCsvPath << endl;
+    }
+
 	//------------------------------------------------------------------------------
 	// 9. Run ROOT GUI loop
 	//------------------------------------------------------------------------------
@@ -1015,7 +1287,13 @@ int main(int argc, char *argv[]) {
 		//hist->Write();
 	}
 	// detach and write scatter plot
+	outfile.cd();
 	g2->Write();
+	// detach module histograms too
+	for (auto &mr : moduleResults) {
+		for (TH1D* hist : mr.hists) hist->SetDirectory(nullptr);
+		if (mr.hZ) mr.hZ->SetDirectory(nullptr);
+	}
 
 	// write flatness map if present
 	if (hZ) {

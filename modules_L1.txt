@@ -1,0 +1,23 @@
+# Module regions for Layer 1 bare planks (drawing F10052355 rev D, sheet 2)
+#
+# face <top|bottom> X0 Y0 YSIGN
+#   scan (x, y) -> drawing (X, Y):  X = x + X0,  Y = Y0 + YSIGN * y
+#   Drawing coordinates: origin at the C hole on the centerline at the
+#   cooling-fitting end, Y signed as in the top view. The scan origin is
+#   the lower-right corner of the gold reference pad, located on the
+#   drawing to about +-0.5 mm (pad not dimensioned):
+#     top:    pad around hole (32.89, 62.50)  -> corner at (4.20, 59.10)
+#     bottom: pad around A hole (53.89, -62.50) -> corner at (51.55, -58.40)
+face top     4.20   59.10  -1
+face bottom 51.55  -58.40  +1
+#
+# module <face> <name>  X1 Y1  X2 Y2  X3 Y3  X4 Y4   (mounting holes, mm)
+# Region = bounding rectangle of the 4 holes. Holes from Doug's list,
+# with three bottom values corrected to the drawing (M3 79.67, M5 225.62 x2).
+module top    M2   32.89  63.50   92.97  62.50   37.71 -62.50   92.97 -62.50
+module top    M4  122.61  63.50  182.69  62.50  127.43 -62.50  182.69 -62.50
+module top    M6  212.32  63.50  272.41  62.50  217.13 -62.50  272.41 -62.50
+module bottom M1   -1.37  62.50   53.89  62.50   -6.19 -63.50   53.89 -62.50
+module bottom M3   84.50  62.50  139.76  62.50   79.67 -63.50  139.76 -62.50
+module bottom M5  170.36  62.50  225.62  62.50  165.54 -63.50  225.62 -62.50
+module bottom M7  256.23  62.50  311.49  62.50  251.41 -63.50  311.49 -62.50
