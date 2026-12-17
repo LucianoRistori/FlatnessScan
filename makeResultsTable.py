@@ -172,6 +172,15 @@ M2, M4, M6 on the top face and M1, M3, M5, M7 on the bottom face. A module regio
 spanned by the module's four mounting holes (drawing F10052355 rev D, sheet 2), converted to scan
 coordinates using the scan origin, a corner of the gold reference pad (known to about 0.5 mm).
 On the 20 mm grid each region contains 18 points (3 × 6). Details in section 5 of the method note.</p>"""
+        if exists("PlankGeometry_Top.png"):
+            mod_section += ("\n<p><a href='PlankGeometry.pdf'><img src='PlankGeometry_Top.png' alt='Top face geometry' style='width:100%;border:1px solid #ccc'></a></p>"
+                            "\n<p><a href='PlankGeometry.pdf'><img src='PlankGeometry_Bottom.png' alt='Bottom face geometry' style='width:100%;border:1px solid #ccc'></a></p>")
+    geo_rows = ""
+    if exists("PlankGeometry.pdf"):
+        geo_rows = (f"<tr><td>{link('PlankGeometry.pdf')}</td><td>Color drawing of the plank, one page per face: "
+                    f"scan points, module regions and mounting holes, gold reference pad, drawing and scan coordinate "
+                    f"systems with the coordinates of the key points. Also as "
+                    f"{link('PlankGeometry_Top.png', 'Top')} and {link('PlankGeometry_Bottom.png', 'Bottom')} PNG.</td></tr>\n")
     ver = esc("; ".join(sorted(versions))) if versions else ""
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -203,7 +212,7 @@ Then browse {link('FlatnessSummary.html', 'the whole-face table')}{(' or ' + lin
 <table>
 <tr><th>File</th><th>What it is</th></tr>
 <tr><td>{link('FlatnessMethodNote.pdf')}</td><td>Method note: scope, measurement, analysis, excluded points{', module regions' if have_modules else ''}, then the results tables.</td></tr>
-<tr><td>{link('FlatnessSummary.html')}</td><td>Whole-face results, one line per plank, top and bottom side by side: time, number of points, σ and ASME flatness. Click any value to open the summary plot of that scan.</td></tr>
+{geo_rows}<tr><td>{link('FlatnessSummary.html')}</td><td>Whole-face results, one line per plank, top and bottom side by side: time, number of points, σ and ASME flatness. Click any value to open the summary plot of that scan.</td></tr>
 <tr><td>{link('FlatnessSummary.pdf')}</td><td>The same table, printable (no links).</td></tr>
 <tr><td>{link('FlatnessSummary.csv')}</td><td>The same table as data (Excel, Numbers, ...).</td></tr>{mod_tables}
 <tr><td>{link('_README.txt')}</td><td>Plain-text description of this folder (the same information as this page).</td></tr>
